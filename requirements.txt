@@ -22,3 +22,5 @@ SQLAlchemy==2.1.10
 urllib3==2.8.1
 Werkzeug==3.1.9
 WTForms==3.3.2
+cachetools==8.0.5
+python-ulid==4.2.0
