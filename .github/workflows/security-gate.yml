@@ -1,0 +1,65 @@
+name: SCA Security Gate (GitHub Native)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  dependency-review:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: GitHub Dependency Review
+        uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+          comment-summary-in-pr: always
+
+  ghsa-cwe-security-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Scan requirements.txt via GitHub Advisory DB
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "[]" > all_findings.json
+          while IFS= read -r line || [ -n "$line" ]; do
+            line="${line%%#*}"
+            line="$(echo "$line" | tr -d '[:space:]\r')"
+            [[ "$line" == *"=="* ]] || continue
+            pkg="${line%%==*}"
+            ver="${line#*==}"
+            resp=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/advisories?ecosystem=pip&affects=${pkg}@${ver}")
+            jq --arg p "$pkg" --arg v "$ver" \
+              '[.[] | select(.severity == "critical" or ((.cwes // []) | length > 0)) | {package:$p, version:$v, ghsa:.ghsa_id, cve:.cve_id, severity:.severity, cwes:[.cwes[].cwe_id]}]' \
+              <<< "$resp" > one.json
+            jq -s '.[0] + .[1]' all_findings.json one.json > merged.json
+            mv merged.json all_findings.json
+          done < <(sed '1s/^\xEF\xBB\xBF//' requirements.txt)
+          cat all_findings.json
+          count=$(jq 'length' all_findings.json)
+          echo "Security Gate hits (CRITICAL or CWE): $count"
+          if [ "$count" -gt 0 ]; then
+            echo "::error::Security Gate blocked build: found $count CRITICAL/CWE advisories"
+            exit 1
+          fi
+      - name: Upload Security Gate report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ghsa-gate-report
+          path: all_findings.json
